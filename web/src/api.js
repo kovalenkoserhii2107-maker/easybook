@@ -118,9 +118,9 @@ export async function loadShelf() {
 }
 export async function boot() {
     try {
-        const { user, signup } = await api('/auth/me')
+        const { user, signup, empty } = await api('/auth/me')
         if (user && read('login', null) && read('login', null) !== user.login) await forget()
-        setState({ user, signup, offline: false })
+        setState({ user, signup, empty, offline: false })
         if (user) {
             write('login', user.login)
             api('/genres').then(({ genres }) => { write('genres', genres); setState({ genres }) }).catch(() => {})

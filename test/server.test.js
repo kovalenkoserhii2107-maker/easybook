@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'easybook-'))
-Object.assign(process.env, { DATA_DIR: dir, INVITE_CODE: 'secret-code', OFFLINE: '1' })
+Object.assign(process.env, { DATA_DIR: dir, INVITE_CODE: 'secret-code', OFFLINE: '1', TRUST_PROXY: '1' })
 const { buildApp } = await import('../server/index.js')
 let app
 before(async () => { app = await buildApp() })
@@ -30,8 +30,10 @@ const ready = async (cookie, id) => {
 }
 let anna, boris
 
-test('первый аккаунт создаётся свободно, следующий — только по коду', async () => {
-    const a = await user('anna')
+test('аккаунты создаются только по коду, даже первый', async () => {
+    assert.equal((await user('anna')).status, 403)
+    assert.deepEqual((await call('GET', '/api/auth/me')).json, { user: null, signup: 'invite', empty: true })
+    const a = await user('anna', 'secret-code')
     assert.equal(a.status, 200)
     assert.match(String(a.headers['set-cookie']), /HttpOnly/i)
     anna = a.cookie
@@ -53,6 +55,21 @@ test('книга загружается, обрабатывается, повт�
     assert.deepEqual([again.status, again.json.duplicate, again.json.book.id], [200, true, b.id])
     const file = await call('GET', `/api/books/${b.id}/file/flow`, { cookie: anna })
     assert.deepEqual([file.status, file.headers['content-type']], [200, 'application/epub+zip'])
+})
+
+test('книга, на которой сервер дважды упал, не роняет его в третий раз', async () => {
+    const r = await upload(anna, 'big.txt', 'Очень большая книга, на которой не хватает памяти.')
+    await ready(anna, r.json.book.id)
+    const { DatabaseSync } = await import('node:sqlite')
+    const db = new DatabaseSync(path.join(dir, 'easybook.db'))
+    db.prepare("UPDATE books SET status = 'processing', attempts = 2 WHERE id = ?").run(r.json.book.id)
+    db.close()
+    const next = await buildApp() // так сервер запускается после падения
+    const b = await ready(anna, r.json.book.id)
+    await next.close()
+    assert.equal(b.status, 'error')
+    assert.match(b.error, /не хватило памяти/)
+    await call('DELETE', `/api/books/${b.id}`, { cookie: anna })
 })
 
 test('чужая полка недоступна', async () => {
@@ -82,4 +99,14 @@ test('каталог отвечает и без загруженных данн�
     const r = await call('GET', '/api/catalog/home', { cookie: anna })
     assert.deepEqual([r.status, r.json.sections, r.json.loading], [200, [], true])
     assert.equal((await call('POST', '/api/catalog/add', { cookie: anna, body: { source: 'gutenberg', id: '../../etc' } })).status, 404)
+})
+
+test('за прокси: кука только по HTTPS, подделанный адрес не обходит защиту от перебора', async () => {
+    const login = headers => call('POST', '/api/auth/login', { body: { login: 'anna', password: headers.ok ? 'long-password' : 'wrong' }, headers: { 'x-forwarded-proto': 'https', 'x-forwarded-for': headers.from } })
+    const good = await login({ ok: true, from: '10.0.0.1' })
+    assert.match(String(good.headers['set-cookie']), /Secure/)
+    const codes = []
+    for (let i = 0; i < 12; i++) codes.push((await login({ from: `1.2.3.${i}, 10.0.0.2` })).status)
+    assert.deepEqual(codes.slice(9), [401, 429, 429])
+    assert.equal((await login({ ok: true, from: '10.0.0.3' })).status, 200)
 })

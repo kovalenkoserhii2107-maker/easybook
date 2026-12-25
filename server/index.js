@@ -54,7 +54,11 @@ export async function buildApp({ logger = false, catalog = false } = {}) {
             return reply.sendFile('index.html')
         return reply.code(404).send({ error: 'Не найдено.' })
     })
-    app.addHook('onClose', () => db.close())
+    app.addHook('onClose', () => {
+        // Обычная остановка — не падение, попытку книге не засчитываем.
+        db.exec("UPDATE books SET attempts = 0 WHERE status = 'processing'")
+        db.close()
+    })
     return app
 }
 

@@ -80,5 +80,7 @@ export function openDb(dataDir) {
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS catalog_popular ON catalog(language, popularity DESC);
     `)
+    // Базы, созданные до появления этой колонки.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('books') WHERE name = 'attempts'").get()) db.exec('ALTER TABLE books ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0')
     return db
 }

@@ -29,6 +29,12 @@ export function authRoutes(app, db) {
     }
     q.purge.run(Date.now())
 
+    // Код задан — он нужен всем, иначе на открытом адресе первым мог бы записаться посторонний.
+    // Код не задан — создать можно только самый первый аккаунт.
+    const mayJoin = invite => config.inviteCode ? invite === config.inviteCode : q.count.get().n === 0
+    // Fly сам ставит этот заголовок; X-Forwarded-For посетитель может подделать.
+    const addressOf = req => (config.onFly && req.headers['fly-client-ip']) || req.ip
+
     // Защита от перебора: 10 неудач с адреса за 15 минут.
     const fails = new Map()
     const blocked = ip => { const f = fails.get(ip); return f && f.until > Date.now() && f.n >= 10 }
@@ -72,34 +78,35 @@ export function authRoutes(app, db) {
 
     app.get('/api/auth/me', req => ({
         user: req.user && { login: req.user.login },
-        signup: q.count.get().n === 0 ? 'open' : config.inviteCode ? 'invite' : 'closed',
+        signup: config.inviteCode ? 'invite' : q.count.get().n === 0 ? 'open' : 'closed',
+        empty: q.count.get().n === 0,
     }))
     app.post('/api/auth/register', async (req, reply) => {
         const { login, password, invite } = req.body ?? {}
-        if (blocked(req.ip)) return reply.code(429).send({ error: 'Слишком много попыток. Попробуйте через 15 минут.' })
-        if (q.count.get().n > 0 && (!config.inviteCode || invite !== config.inviteCode)) {
-            fail(req.ip)
-            return reply.code(403).send({ error: config.inviteCode ? 'Код приглашения не подошёл.' : 'Регистрация закрыта.' })
+        if (blocked(addressOf(req))) return reply.code(429).send({ error: 'Слишком много попыток. Попробуйте через 15 минут.' })
+        if (!mayJoin(invite)) {
+            fail(addressOf(req))
+            return reply.code(403).send({ error: config.inviteCode ? 'Код не подошёл.' : 'Регистрация закрыта.' })
         }
         const name = String(login ?? '').trim()
         if (!/^[\p{L}\d._@+-]{2,64}$/u.test(name)) return reply.code(400).send({ error: 'Логин: от 2 символов, буквы, цифры, точка, дефис или почта.' })
         if (String(password ?? '').length < 8) return reply.code(400).send({ error: 'Пароль должен быть не короче 8 символов.' })
         const hash = await hashPassword(String(password))
         // Пока считался хеш, аккаунт мог появиться: проверяем ещё раз, без пауз.
-        if (q.count.get().n > 0 && (!config.inviteCode || invite !== config.inviteCode)) return reply.code(403).send({ error: 'Регистрация закрыта.' })
+        if (!mayJoin(invite)) return reply.code(403).send({ error: 'Регистрация закрыта.' })
         if (q.byLogin.get(name)) return reply.code(409).send({ error: 'Такой логин уже занят.' })
         return start(req, reply, q.addUser.get(name, hash, Date.now()))
     })
     app.post('/api/auth/login', async (req, reply) => {
         const { login, password } = req.body ?? {}
-        if (blocked(req.ip)) return reply.code(429).send({ error: 'Слишком много попыток. Попробуйте через 15 минут.' })
+        if (blocked(addressOf(req))) return reply.code(429).send({ error: 'Слишком много попыток. Попробуйте через 15 минут.' })
         const user = q.byLogin.get(String(login ?? '').trim())
         const ok = user ? await checkPassword(String(password ?? ''), user.password) : (await hashPassword('x'), false)
         if (!ok) {
-            fail(req.ip)
+            fail(addressOf(req))
             return reply.code(401).send({ error: 'Логин или пароль не подошли.' })
         }
-        fails.delete(req.ip)
+        fails.delete(addressOf(req))
         return start(req, reply, user)
     })
     app.post('/api/auth/logout', async (req, reply) => {

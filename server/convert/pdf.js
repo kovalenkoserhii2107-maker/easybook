@@ -195,10 +195,31 @@ async function outlineChapters(doc) {
     return out.sort((a, b) => a.page - b.page)
 }
 
+/** Скан без текста видно по нескольким десяткам страниц. Тогда не распаковываем картинки: они съедают всю память. */
+async function looksScanned(doc) {
+    const step = Math.max(1, Math.floor(doc.numPages / 40))
+    let blank = 0, seen = 0, chars = 0
+    for (let n = 1; n <= doc.numPages; n += step) {
+        const page = await doc.getPage(n)
+        const size = (await page.getTextContent()).items.reduce((s, i) => s + (i.str?.trim().length ?? 0), 0)
+        page.cleanup()
+        seen++; chars += size
+        if (size < 40) blank++
+    }
+    return chars / seen < 120 && blank > seen * 0.6
+}
+
 export async function convertPdf(buf, { fallbackTitle }) {
     const doc = await open(buf)
     const info = (await doc.getMetadata().catch(() => null))?.info ?? {}
     const cover = await renderPage(doc, 1, 700).catch(() => null)
+    const scan = { cover, pages: 'original', note: 'Это скан без текстового слоя, поэтому книга открывается страницами.' }
+    const title = info.Title && !/\.(docx?|indd|qxd|tex|dvi|pmd)$|^(untitled|microsoft word|без имени)/i.test(info.Title) ? info.Title.trim() : ''
+    const meta = { title, author: (info.Author ?? '').trim(), description: '', subjects: [info.Subject, info.Keywords].filter(Boolean) }
+    if (await looksScanned(doc)) {
+        await doc.loadingTask.destroy()
+        return { meta, ...scan }
+    }
     const images = new ImageStore()
     const refs = new Map()
     const pages = []
@@ -236,15 +257,14 @@ export async function convertPdf(buf, { fallbackTitle }) {
         }
         pages.push({ index: n - 1, width: viewport.width, height: viewport.height, lines, pics, chars: pageChars })
         page.cleanup()
+        if (n % 20 === 0) await doc.cleanup()
     }
-    const title = info.Title && !/\.(docx?|indd|qxd|tex|dvi|pmd)$|^(untitled|microsoft word|без имени)/i.test(info.Title) ? info.Title.trim() : ''
-    const meta = { title, author: (info.Author ?? '').trim(), description: '', subjects: [info.Subject, info.Keywords].filter(Boolean) }
     const count = doc.numPages
     const outline = await outlineChapters(doc)
     await doc.loadingTask.destroy()
 
     const scanned = chars / count < 120 && pages.filter(p => p.chars < 40).length > count * 0.6
-    if (scanned) return { meta, cover, pages: 'original', note: 'Это скан без текстового слоя, поэтому книга открывается страницами.' }
+    if (scanned) return { meta, ...scan }
 
     dropRunningHeads(pages)
     const all = pages.flatMap(p => p.lines)

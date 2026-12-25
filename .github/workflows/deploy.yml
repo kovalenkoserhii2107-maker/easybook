@@ -1,0 +1,63 @@
+# Проверяет код и ставит новую версию на Fly.io.
+# Нужны два секрета репозитория: FLY_API_TOKEN (ключ Fly.io) и INVITE_CODE (код для создания аккаунта в читалке).
+name: Развёртывание
+on:
+  push:
+    branches: [main, claude/dazzling-wozniak-7cxiui]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: deploy
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Проверить секреты
+        env:
+          INVITE_CODE: ${{ secrets.INVITE_CODE }}
+        run: |
+          [ -n "$FLY_API_TOKEN" ] || { echo "::error::Нет секрета FLY_API_TOKEN"; exit 1; }
+          [ "${#INVITE_CODE}" -ge 8 ] || { echo "::error::Секрет INVITE_CODE не задан или короче 8 знаков"; exit 1; }
+          echo "APP=$(sed -n 's/^app = "\(.*\)"/\1/p' fly.toml)" >> "$GITHUB_ENV"
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+      # Журнал публичного репозитория видят все, поэтому список других приложений сюда не выводим.
+      - name: Создать приложение и диск, если их ещё нет
+        run: |
+          flyctl status -a "$APP" >/dev/null 2>&1 || flyctl apps create "$APP" --org personal
+          if [ "$(flyctl volumes list -a "$APP" --json | jq length)" = 0 ]; then
+            flyctl volumes create data -a "$APP" --region fra --size 1 --yes
+          fi
+      - name: Передать код для создания аккаунта
+        env:
+          INVITE_CODE: ${{ secrets.INVITE_CODE }}
+        run: printf 'INVITE_CODE="""%s"""\n' "$INVITE_CODE" | flyctl secrets import --stage -a "$APP"
+      # Образ собираем здесь, а не на Fly, чтобы не тратить бесплатный лимит. Сервер один: база лежит на его диске.
+      - name: Развернуть
+        run: flyctl deploy --local-only --ha=false --yes
+      - name: Выдать адрес, если его нет
+        run: |
+          if [ "$(flyctl ips list -a "$APP" --json | jq length)" = 0 ]; then
+            flyctl ips allocate-v4 --shared -a "$APP"
+            flyctl ips allocate-v6 -a "$APP"
+          fi
+      - name: Проверить, что читалка отвечает
+        run: |
+          curl -fsS --retry 12 --retry-delay 5 --retry-all-errors "https://$APP.fly.dev/api/auth/me"
+          flyctl ssh console -a "$APP" -C "which ddjvu"

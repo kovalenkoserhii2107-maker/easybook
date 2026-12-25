@@ -4,3 +4,6 @@ data
 web/public/pdfjs
 .git
 test
+.github
+fly.toml
+scripts

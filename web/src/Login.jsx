@@ -2,8 +2,9 @@ import { useState } from 'preact/hooks'
 import { api, boot, useApp } from './api.js'
 
 export function Login() {
-    const { signup, offline } = useApp()
-    const [create, setCreate] = useState(false)
+    const { signup, empty, offline } = useApp()
+    const [choice, setCreate] = useState(null)
+    const create = choice ?? (signup === 'invite' && empty)
     const isNew = signup === 'open' || create
     const [error, setError] = useState('')
     const [busy, setBusy] = useState(false)
@@ -27,10 +28,10 @@ export function Login() {
                 <p>{isNew ? 'Книги, закладки и место, где вы остановились, будут под этим логином на телефоне и компьютере.' : 'Войдите, чтобы продолжить с того же места.'}</p>
                 <label>Логин<input name="login" autocomplete="username" autocapitalize="none" required minlength="2" /></label>
                 <label>Пароль<input name="password" type="password" autocomplete={isNew ? 'new-password' : 'current-password'} required minlength={isNew ? 8 : 1} /></label>
-                {isNew && signup === 'invite' && <label>Код приглашения<input name="invite" autocomplete="off" required /></label>}
+                {isNew && signup === 'invite' && <label>{empty ? 'Код владельца' : 'Код приглашения'}<input name="invite" autocomplete="off" required /></label>}
                 {(error || offline) && <p class="error" role="alert">{error || 'Нет связи с сервером. Проверьте интернет.'}</p>}
                 <button class="button" disabled={busy}>{isNew ? 'Создать полку' : 'Войти'}</button>
-                {signup === 'invite' && <button type="button" class="text-button" onClick={() => setCreate(!create)}>{create ? 'У меня уже есть полка' : 'У меня есть код приглашения'}</button>}
+                {signup === 'invite' && !empty && <button type="button" class="text-button" onClick={() => setCreate(!create)}>{create ? 'У меня уже есть полка' : 'У меня есть код приглашения'}</button>}
             </form>
         </main>
     )

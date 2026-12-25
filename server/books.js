@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import os from 'node:os'
 import { Worker } from 'node:worker_threads'
 import { config } from './config.js'
 import { cleanGenres, mapSubjects } from './genres.js'
@@ -12,6 +13,10 @@ import { lookupBook } from './lookup.js'
 import { normalizeCover } from './convert/index.js'
 
 const TYPES = { epub: 'application/epub+zip', pdf: 'application/pdf', cbz: 'application/vnd.comicbook+zip' }
+
+const TOO_BIG = 'Книга слишком большая для этого сервера: не хватило памяти.'
+// Память под разбор книги — по размеру сервера, чтобы отказал разбор, а не весь сервер.
+const heapMb = Math.round(Math.min(1536, Math.max(256, Math.min(os.totalmem(), process.constrainedMemory() || Infinity) / 1048576 * 0.75)))
 
 export function makeBooks(db, cachedJson, log) {
     const dirOf = id => path.join(config.dataDir, 'books', id)
@@ -23,8 +28,9 @@ export function makeBooks(db, cachedJson, log) {
         bySource: db.prepare('SELECT * FROM books WHERE user_id = ? AND source = ? AND source_id = ?'),
         pending: db.prepare("SELECT id FROM books WHERE status = 'processing' ORDER BY added_at"),
         insert: db.prepare('INSERT INTO books (id, user_id, sha, title, author, language, description, genres, format, size, original_file, source, source_id, added_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)'),
-        done: db.prepare("UPDATE books SET status = 'ready', error = NULL, note = ?, title = ?, author = ?, language = ?, description = ?, genres = ?, format = ?, flow_file = ?, pages_file = ?, cover_file = ?, cover_ratio = ?, cover_rev = cover_rev + 1 WHERE id = ?"),
-        failed: db.prepare("UPDATE books SET status = 'error', error = ? WHERE id = ?"),
+        attempt: db.prepare('UPDATE books SET attempts = attempts + 1 WHERE id = ?'),
+        done: db.prepare("UPDATE books SET status = 'ready', attempts = 0, error = NULL, note = ?, title = ?, author = ?, language = ?, description = ?, genres = ?, format = ?, flow_file = ?, pages_file = ?, cover_file = ?, cover_ratio = ?, cover_rev = cover_rev + 1 WHERE id = ?"),
+        failed: db.prepare("UPDATE books SET status = 'error', attempts = 0, error = ? WHERE id = ?"),
         cover: db.prepare('UPDATE books SET cover_file = ?, cover_ratio = ?, cover_rev = cover_rev + 1 WHERE id = ?'),
         info: db.prepare('UPDATE books SET title = ?, author = ?, genres = ?, description = ?, finished_at = ? WHERE id = ?'),
         progress: db.prepare('UPDATE books SET progress = ?, position = ?, progress_at = ?, finished_at = ? WHERE id = ? AND (progress_at IS NULL OR progress_at < ?)'),
@@ -50,16 +56,19 @@ export function makeBooks(db, cachedJson, log) {
     const convert = (book, dir) => new Promise((resolve, reject) => {
         const file = path.join(dir, book.original_file)
         const worker = new Worker(new URL('./convert/worker.js', import.meta.url), {
-            workerData: { file, filename: book.title_hint, outDir: dir }, resourceLimits: { maxOldGenerationSizeMb: 1536 },
+            workerData: { file, filename: book.title_hint, outDir: dir }, resourceLimits: { maxOldGenerationSizeMb: heapMb },
         })
         const timer = setTimeout(() => { worker.terminate(); reject(new Error('Книга обрабатывалась дольше десяти минут, пришлось остановиться.')) }, 600_000)
         worker.once('message', m => { clearTimeout(timer); m.ok ? resolve(m.ok) : reject(new Error(m.error)) })
-        worker.once('error', e => { clearTimeout(timer); log.error(e); reject(new Error('Книга слишком большая для этого сервера: не хватило памяти.')) })
+        worker.once('error', e => { clearTimeout(timer); log.error(e); reject(new Error(TOO_BIG)) })
         worker.once('exit', () => { clearTimeout(timer); reject(new Error('Обработка книги прервалась.')) })
     })
     async function process1(id) {
         const book = q.any.get(id)
         if (!book) return
+        // Сервер дважды упал на этой книге — третий раз не пробуем, иначе он падал бы по кругу.
+        if (book.attempts >= 2) return q.failed.run(TOO_BIG, id)
+        q.attempt.run(id)
         const dir = dirOf(id)
         try {
             const hint = await fs.readFile(path.join(dir, 'name.txt'), 'utf8').catch(() => book.original_file)
