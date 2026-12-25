@@ -1,0 +1,42 @@
+{
+  "name": "easybook",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Личная читалка: полка с обложками, чтение любых форматов, синхронизация между устройствами",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "node --watch server/index.js & vite",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/static": "^11.0.0",
+    "@napi-rs/canvas": "^1.2.1",
+    "fastify": "^5.12.10",
+    "fflate": "^0.8.4",
+    "linkedom": "^0.18.15",
+    "mammoth": "^1.13.1",
+    "marked": "^18.4.4",
+    "node-unrar-js": "^2.0.2",
+    "pdfjs-dist": "^6.5.438",
+    "saxes": "^6.0.0",
+    "word-extractor": "^1.0.4"
+  },
+  "devDependencies": {
+    "@fontsource-variable/geologica": "^5.3.1",
+    "@fontsource-variable/golos-text": "^5.3.1",
+    "@fontsource-variable/literata": "^5.3.1",
+    "@fontsource-variable/lora": "^5.3.1",
+    "@fontsource-variable/merriweather": "^5.3.1",
+    "@fontsource/pt-sans": "^5.3.1",
+    "@fontsource/pt-serif": "^5.3.1",
+    "foliate-js": "^1.0.1",
+    "preact": "^11.3.0",
+    "vite": "^8.4.6"
+  }
+}

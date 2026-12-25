@@ -1,0 +1,72 @@
+import { useEffect, useRef, useState } from 'preact/hooks'
+import { useApp, dismiss } from './api.js'
+
+const I = {
+    shelf: 'M4 20h16M6 20V6h3v14M11 20V4h3v16M16.2 20 15 8.300l2.900-.3L19.200 20',
+    globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
+    plus: 'M12 5v14M5 12h14', search: 'M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13ZM15.500 15.500 20 20',
+    back: 'M15 5l-7 7 7 7', close: 'M6 6l12 12M18 6 6 18', more: 'M5 12h.01M12 12h.01M19 12h.01',
+    list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01', mark: 'M7 4h10v16l-5-4.500L7 20Z',
+    text: 'M3 18 8 6l5 12M4.700 14h6.600M15 18l3-8 3 8M16 15.500h4', down: 'M6 9l6 6 6-6', trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13',
+    minus: 'M5 12h14', exit: 'M14 4h5v16h-5M4 12h11M11 8l4 4-4 4', save: 'M12 4v11M7.500 11 12 15.500 16.500 11M5 20h14',
+}
+export const Icon = ({ name, fill }) => (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill={fill ? 'currentColor' : 'none'} stroke="currentColor" stroke-width={name === 'more' ? 3 : 1.7} stroke-linecap="round" stroke-linejoin="round"><path d={I[name]} /></svg>
+)
+
+export function Dialog({ onClose, label, children, wide }) {
+    const ref = useRef()
+    useEffect(() => { const d = ref.current; d.showModal(); return () => d.open && d.close() }, [])
+    return (
+        <dialog ref={ref} class={`dialog ${wide ? 'dialog-wide' : ''}`} aria-label={label} onClose={onClose}
+            onPointerDown={e => { if (e.target === ref.current) ref.current.close() }}>
+            <div class="dialog-body">
+                <button class="icon-button dialog-close" onClick={() => ref.current.close()} aria-label="Закрыть"><Icon name="close" /></button>
+                {children}
+            </div>
+        </dialog>
+    )
+}
+
+export function Toasts() {
+    const { toasts } = useApp()
+    return (
+        <div class="toasts" role="status">
+            {toasts.map(t => (
+                <div class="toast" key={t.id}>
+                    <span>{t.text}</span>
+                    {t.action && <button onClick={() => { dismiss(t.id); t.action.run() }}>{t.action.label}</button>}
+                </div>
+            ))}
+        </div>
+    )
+}
+
+const CLOTH = ['#125163', '#6b2d4f', '#3c5a2e', '#7a4a1c', '#34427a', '#7d2a2a', '#2f5d57', '#4b4660']
+const hash = s => [...s].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7)
+
+/** Обложка с лентой-закладкой: длина ленты показывает, сколько прочитано. */
+export function Cover({ book, progress, finished, size }) {
+    const [broken, setBroken] = useState(false)
+    const src = !broken && book.cover
+    const p = finished ? 1 : progress ?? 0
+    return (
+        <span class={`cover ${size ?? ''}`} style={{ '--ratio': src ? Math.min(1.1, Math.max(0.5, book.coverRatio ?? 0.67)) : 0.67 }}>
+            {src
+                ? <img src={src} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
+                : <span class="cloth" style={{ background: CLOTH[hash(book.title) % CLOTH.length] }}><b>{book.title}</b><i>{book.author}</i></span>}
+            {p > 0 && <span class="ribbon" style={{ '--read': p }} />}
+        </span>
+    )
+}
+
+export const percent = f => `${f > 0 && f < 0.01 ? '<1' : Math.floor(f * 100 + 0.0001)} %`
+export const LANGS = { uk: 'Украинский', ru: 'Русский', en: 'Английский', pl: 'Польский', de: 'Немецкий', fr: 'Французский', es: 'Испанский', it: 'Итальянский' }
+
+export const go = (path, replace) => {
+    history[replace ? 'replaceState' : 'pushState']({ inner: true }, '', path)
+    dispatchEvent(new PopStateEvent('popstate'))
+}
+export const Link = ({ href, children, ...p }) => (
+    <a href={href} {...p} onClick={e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); go(href) }}>{children}</a>
+)
