@@ -50,7 +50,7 @@ export async function lookupBook(cachedJson, book) {
     return {
         offline: results.every(r => r.status === 'rejected'),
         covers: found.filter(f => f.cover && f.score >= 0.4),
-        cover: good.find(f => f.cover)?.cover ?? null,
+        best: good.filter(f => f.cover).slice(0, 3).map(f => f.cover),
         genres: mapSubjects(good.slice(0, 3).flatMap(f => f.subjects)),
         description: good.find(f => f.description)?.description ?? '',
     }

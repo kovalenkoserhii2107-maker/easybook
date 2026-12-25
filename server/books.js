@@ -77,9 +77,11 @@ export function makeBooks(db, cachedJson, log) {
                 if (found) {
                     if (!meta.genres.length) meta.genres = found.genres
                     meta.description ||= found.description
-                    if (found.cover && (!coverFile || r.weakCover)) {
-                        const c = await download(found.cover, dir).catch(() => null)
-                        if (c) ({ file: coverFile, ratio: coverRatio } = c)
+                    if (!coverFile || r.weakCover) for (const url of found.best) {
+                        const c = await download(url, dir).catch(() => null)
+                        if (!c) continue
+                        ;({ file: coverFile, ratio: coverRatio } = c)
+                        break
                     }
                 }
             }

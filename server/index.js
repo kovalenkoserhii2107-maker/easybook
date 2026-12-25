@@ -9,7 +9,7 @@ import { openDb } from './db.js'
 import { authRoutes } from './auth.js'
 import { makeBooks } from './books.js'
 import { makeCachedJson } from './net.js'
-import { catalogRoutes } from './catalog/index.js'
+import { catalogRoutes, keepCatalogFresh } from './catalog/index.js'
 import { GENRES } from './genres.js'
 
 // Книги — чужой HTML, поэтому скрипты разрешены только наши собственные.
@@ -20,7 +20,7 @@ const CSP = [
     "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'self'",
 ].join('; ')
 
-export async function buildApp({ logger = false } = {}) {
+export async function buildApp({ logger = false, catalog = false } = {}) {
     const app = Fastify({ logger, trustProxy: config.trustProxy, bodyLimit: 1024 * 1024 })
     const db = openDb(config.dataDir)
     for (const f of fs.readdirSync(path.join(config.dataDir, 'tmp'))) fs.rmSync(path.join(config.dataDir, 'tmp', f), { force: true, recursive: true })
@@ -40,7 +40,8 @@ export async function buildApp({ logger = false } = {}) {
     const books = makeBooks(db, cachedJson, app.log)
     books.routes(app)
     app.get('/api/genres', () => ({ genres: GENRES.map(({ id, name }) => ({ id, name })) }))
-    catalogRoutes(app, { cachedJson, books })
+    catalogRoutes(app, { db, books })
+    if (catalog) keepCatalogFresh(app)
 
     if (fs.existsSync(config.distDir)) {
         await app.register(statics, {
@@ -58,7 +59,7 @@ export async function buildApp({ logger = false } = {}) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-    const app = await buildApp({ logger: { level: process.env.LOG_LEVEL ?? 'warn' } })
+    const app = await buildApp({ logger: { level: process.env.LOG_LEVEL ?? 'warn' }, catalog: true })
     await app.listen({ port: config.port, host: config.host })
     console.log(`Easybook: http://localhost:${config.port}`)
     for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => app.close().then(() => process.exit(0)))

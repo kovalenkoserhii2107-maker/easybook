@@ -67,6 +67,18 @@ export function openDb(dataDir) {
             value TEXT NOT NULL,
             at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS catalog (
+            source TEXT NOT NULL,
+            id TEXT NOT NULL,
+            language TEXT NOT NULL,
+            title TEXT NOT NULL,
+            author TEXT NOT NULL,
+            genres TEXT NOT NULL,
+            popularity REAL NOT NULL,
+            search TEXT NOT NULL,
+            PRIMARY KEY (source, id)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS catalog_popular ON catalog(language, popularity DESC);
     `)
     return db
 }

@@ -1,6 +1,8 @@
+import { config } from './config.js'
+
 // Сервер ходит только к этим сайтам, куда бы ни указывала ссылка.
 const HOSTS = [
-    'gutendex.com', 'www.gutenberg.org', 'gutenberg.org', 'aleph.gutenberg.org',
+    'www.gutenberg.org', 'gutenberg.org', 'aleph.gutenberg.org',
     'openlibrary.org', 'covers.openlibrary.org', 'archive.org',
     'www.googleapis.com', 'books.google.com', 'books.googleusercontent.com',
     'ws-export.wmcloud.org', 'upload.wikimedia.org', 'commons.wikimedia.org',
@@ -14,6 +16,7 @@ export const allowed = url => {
 const UA = 'Easybook/1.0 (self-hosted personal e-book reader)'
 
 export async function request(url, { timeout = 15_000, maxBytes = 20 * 1024 * 1024, headers = {} } = {}) {
+    if (config.offline) throw new Error('Работа без сети: OFFLINE=1')
     const signal = AbortSignal.timeout(timeout)
     let current = url
     for (let hop = 0; hop < 6; hop++) {

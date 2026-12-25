@@ -1,84 +1,108 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { Worker } from 'node:worker_threads'
 import { config } from '../config.js'
 import { request } from '../net.js'
 import { genreById } from '../genres.js'
-import { makeGutenberg } from './gutenberg.js'
-import { taste, pick } from './recommend.js'
+import { gutenberg } from './gutenberg.js'
+import { wikisource } from './wikisource.js'
+import { makeStore } from './store.js'
+import { interleave, taste, pick, variety } from './recommend.js'
 
-export function catalogRoutes(app, { cachedJson, books }) {
-    const providers = [makeGutenberg(cachedJson)]
-    const byId = new Map(providers.map(p => [p.id, p]))
+const providers = new Map([gutenberg, wikisource].map(p => [p.id, p]))
+const RAILS = ['scifi', 'detective', 'adventure', 'history', 'tales', 'romance']
+const POPULAR = { ru: 'Самые читаемые на русском', uk: 'Самые читаемые на украинском', en: 'Самые читаемые на английском' }
+const DEFAULT_LANGS = Object.keys(POPULAR)
+
+/** Каталог обновляется при запуске и затем каждые сутки. */
+export function keepCatalogFresh(app) {
+    const run = start => new Worker(new URL('./refresh.js', import.meta.url), { workerData: { dataDir: config.dataDir, start } })
+        .on('message', m => app.log.warn(`Каталог не обновился. ${m}`)).on('error', e => app.log.error(e)).unref()
+    run(true)
+    const timer = setInterval(run, 24 * 3600_000, false)
+    timer.unref()
+    app.addHook('onClose', () => clearInterval(timer))
+}
+
+export function catalogRoutes(app, { db, books }) {
+    const store = makeStore(db)
+    const cached = db.prepare('SELECT value FROM cache WHERE key = ?')
+    const remember = db.prepare('INSERT OR REPLACE INTO cache VALUES (?, ?, ?)')
 
     const present = (user, list) => {
         const mine = new Map(books.list(user.id).filter(b => b.source).map(b => [`${b.source}:${b.sourceId}`, b.id]))
-        return list.map(({ authorsRaw, readable, ...c }) => ({ ...c, sourceName: byId.get(c.source).name, shelfId: mine.get(`${c.source}:${c.id}`) ?? null }))
+        return list.map(({ popularity, ...c }) => {
+            const p = providers.get(c.source)
+            return { ...c, cover: p.cover(c.id), sourceName: p.name, page: p.page(c.id), shelfId: mine.get(`${c.source}:${c.id}`) ?? null }
+        })
     }
-    const settle = async jobs => {
-        const r = await Promise.allSettled(jobs)
-        r.forEach(x => { if (x.status === 'rejected') app.log.warn(x.reason) })
-        return { ok: r.flatMap(x => x.status === 'fulfilled' ? [x.value] : []), failed: r.length > 0 && r.every(x => x.status === 'rejected') }
+    const langOf = req => /^[a-z]{2,3}$/.test(req.query.lang ?? '') ? req.query.lang : ''
+    const loading = () => !store.has('gutenberg')
+    const describe = async (p, id) => {
+        const key = `about:${p.id}:${id}`, hit = cached.get(key)
+        if (hit) return hit.value
+        const text = await p.description(id, request)
+        remember.run(key, text, Date.now())
+        return text
     }
-    const offline = reply => reply.code(502).send({ error: 'Библиотеки сейчас не отвечают. Попробуйте через пару минут.' })
 
-    app.get('/api/catalog/search', async (req, reply) => {
-        const { q = '', genre = '', lang = '', page = '1' } = req.query
-        const params = { q: q.trim().slice(0, 200), genre, lang: /^[a-z]{2}$/.test(lang) ? lang : '', page: Math.max(1, Number(page) || 1) }
-        const { ok, failed } = await settle(providers.map(async p => p.search(params)))
-        if (failed) return offline(reply)
-        return { books: present(req.user, ok.flatMap(r => r.books)), next: ok.some(r => r.next) }
+    app.get('/api/catalog/search', req => {
+        const { q = '', genre = '', page = '1' } = req.query
+        const r = store.search({ q: q.slice(0, 200), genre: genreById(genre)?.id ?? '', lang: langOf(req), page: Math.min(500, Math.max(1, Number.parseInt(page) || 1)) })
+        return { books: present(req.user, r.books), next: r.next, loading: loading() }
     })
 
-    app.get('/api/catalog/home', async (req, reply) => {
-        const lang = /^[a-z]{2}$/.test(req.query.lang ?? '') ? req.query.lang : ''
+    app.get('/api/catalog/home', req => {
+        const only = langOf(req), langs = only ? [only] : DEFAULT_LANGS
         const shelf = books.list(req.user.id)
         const t = taste(shelf)
-        const g = byId.get('gutenberg')
-        const { ok, failed } = await settle([
-            g.popular({ lang }).then(r => ({ id: 'popular', title: 'Самые читаемые сейчас', books: r.books })),
-            ...(shelf.length ? [recommend(shelf, t, lang).then(list => ({ id: 'foryou', title: 'Похоже на вашу полку', books: list }))] : []),
-            ...['detective', 'scifi', 'adventure'].map(id => g.popular({ genre: id, lang }).then(r => ({ id, genre: id, title: genreById(id).name, books: r.books }))),
-        ])
-        if (failed) return offline(reply)
-        const order = ['foryou', 'popular']
-        return {
-            sections: ok.filter(s => s.books.length).sort((a, b) => (order.indexOf(a.id) + 1 || 9) - (order.indexOf(b.id) + 1 || 9))
-                .map(s => ({ ...s, books: present(req.user, s.books.slice(0, 20)) })),
+        const sections = []
+        // Языки полки — первыми.
+        const order = [...langs].sort((a, b) => t.langShare(b) - t.langShare(a))
+        if (shelf.length) {
+            const read = only ? langs : t.langs.filter(l => DEFAULT_LANGS.includes(l))
+            const lang = read.length ? read : langs
+            const near = [
+                ...t.genres.slice(0, 4).flatMap(genre => lang.flatMap(l => store.popular({ genre, lang: l }))),
+                ...t.authors.slice(0, 5).flatMap(author => store.popular({ author, lang, limit: 10 })),
+            ]
+            sections.push({ id: 'foryou', title: 'Похоже на вашу полку', books: pick(near, shelf, t) })
         }
+        for (const l of order) sections.push({ id: `popular-${l}`, title: only ? 'Самые читаемые' : POPULAR[l], books: variety(store.popular({ lang: l })) })
+        for (const id of RAILS) sections.push({ id, genre: id, title: genreById(id).name, books: variety(interleave(order.map(l => variety(store.popular({ genre: id, lang: l }))))) })
+        if (langs.includes('en')) sections.splice(-3, 0, { id: 'bestseller', title: 'Бестселлеры США 1895–1923 годов', books: variety(store.popular({ genre: 'bestseller', lang: 'en' })) })
+        return { sections: sections.filter(s => s.books.length > 2).map(s => ({ ...s, books: present(req.user, s.books) })), languages: store.languages(), loading: loading() }
     })
-    async function recommend(shelf, t, lang) {
-        const g = byId.get('gutenberg')
-        const { ok, failed } = await settle([
-            ...t.genres.slice(0, 3).map(genre => g.popular({ genre, lang })),
-            ...t.authors.slice(0, 2).map(a => g.byAuthor(a)),
-        ])
-        if (failed) throw new Error('Рекомендации недоступны')
-        return pick(ok.flatMap(r => r.books).filter(b => !lang || b.language === lang), shelf, t)
-    }
+
+    app.get('/api/catalog/about', async (req, reply) => {
+        const p = providers.get(req.query.source), id = String(req.query.id ?? '')
+        if (!p || !store.get(p.id, id)) return reply.code(404).send({ error: 'Этой книги нет в каталоге.' })
+        return { description: await describe(p, id).catch(() => '') }
+    })
 
     app.post('/api/catalog/add', async (req, reply) => {
         const { source, id } = req.body ?? {}
-        const p = byId.get(source)
-        if (!p) return reply.code(400).send({ error: 'Неизвестная библиотека.' })
-        const have = books.bySource(req.user.id, source, id)
+        const p = providers.get(source), card = p && store.get(p.id, String(id))
+        if (!card) return reply.code(404).send({ error: 'Этой книги нет в каталоге.' })
+        const have = books.bySource(req.user.id, p.id, card.id)
         if (have && have.status !== 'error') return { book: have }
-        const card = await p.details(String(id)).catch(() => null)
-        if (!card) return offline(reply)
-        const f = p.file(String(id), card)
-        const opts = { timeout: 90_000, maxBytes: 200 * 1024 * 1024 }
+        const f = p.files(card.id)
         let data
-        try {
-            data = (await request(f.url, opts).catch(e => f.fallback ? request(f.fallback, opts) : Promise.reject(e))).data
-        } catch (e) {
-            req.log.warn(e)
-            return reply.code(502).send({ error: `${p.name} не отдала файл книги. Попробуйте ещё раз.` })
+        for (const url of f.urls) {
+            try {
+                data = (await request(url, { timeout: 90_000, maxBytes: 200 * 1024 * 1024 })).data
+                if (f.prepare) data = f.prepare(data)
+                if (data) break
+            } catch (e) { req.log.warn(e) }
         }
+        if (!data) return reply.code(502).send({ error: `${p.name} не отдала файл книги. Попробуйте ещё раз чуть позже.` })
+        const description = await describe(p, card.id).catch(() => '')
         const tmp = path.join(config.dataDir, 'tmp', randomUUID())
         await fs.writeFile(tmp, data)
         const { book } = await books.add(req.user, tmp, {
             filename: f.name, size: data.length, sha: createHash('sha256').update(data).digest('hex'),
-            meta: { title: card.title, author: card.author, language: card.language, description: card.description, genres: card.genres, source, sourceId: String(id) },
+            meta: { title: card.title, author: card.author, language: card.language, description, genres: card.genres, source: p.id, sourceId: card.id },
         })
         return reply.code(201).send({ book })
     })

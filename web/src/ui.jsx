@@ -54,14 +54,17 @@ export function Cover({ book, progress, finished, size }) {
         <span class={`cover ${size ?? ''}`} style={{ '--ratio': src ? Math.min(1.1, Math.max(0.5, book.coverRatio ?? 0.67)) : 0.67 }}>
             {src
                 ? <img src={src} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
-                : <span class="cloth" style={{ background: CLOTH[hash(book.title) % CLOTH.length] }}><b>{book.title}</b><i>{book.author}</i></span>}
+                : <span class="cloth" style={{ background: CLOTH[hash(book.title) % CLOTH.length] }}><b style={{ '--fit': fit(book.title) }}>{book.title}</b><i>{book.author}</i></span>}
             {p > 0 && <span class="ribbon" style={{ '--read': p }} />}
         </span>
     )
 }
 
 export const percent = f => `${f > 0 && f < 0.01 ? '<1' : Math.floor(f * 100 + 0.0001)} %`
-export const LANGS = { uk: 'Украинский', ru: 'Русский', en: 'Английский', pl: 'Польский', de: 'Немецкий', fr: 'Французский', es: 'Испанский', it: 'Итальянский' }
+// Длинное слово должно поместиться на обложке целиком.
+const fit = title => Math.max(.6, Math.min(1, 10.5 / Math.max(...title.split(/[\s-]+/).map(w => w.length))))
+
+export const LANGS = { uk: 'Украинский', ru: 'Русский', en: 'Английский', pl: 'Польский', de: 'Немецкий', fr: 'Французский', es: 'Испанский', it: 'Итальянский', pt: 'Португальский', nl: 'Нидерландский', fi: 'Финский', hu: 'Венгерский', el: 'Греческий', la: 'Латинский', eo: 'Эсперанто', zh: 'Китайский' }
 
 export const go = (path, replace) => {
     history[replace ? 'replaceState' : 'pushState']({ inner: true }, '', path)

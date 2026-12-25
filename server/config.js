@@ -14,5 +14,7 @@ export const config = {
     inviteCode: process.env.INVITE_CODE ?? '',
     // За обратным прокси (Fly, nginx, Caddy) адрес клиента берётся из заголовка.
     trustProxy: process.env.TRUST_PROXY === '1',
+    // OFFLINE=1: сервер никуда не ходит, работают только свои книги и уже загруженный каталог.
+    offline: process.env.OFFLINE === '1',
     googleBooksKey: process.env.GOOGLE_BOOKS_KEY ?? '',
 }
