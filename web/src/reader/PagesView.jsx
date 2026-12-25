@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
+import { calm } from '../motion.js'
 import { THEMES } from './settings.js'
 
 async function openPdf(blob) {
@@ -120,7 +121,7 @@ export function PagesView({ blob, ext, start, settings, onReady, onMove, onTap, 
         box.addEventListener('scroll', onScroll, { passive: true })
         const onResize = () => goPage(place.current)
         addEventListener('resize', onResize)
-        const page = dir => box.scrollBy({ top: dir * box.clientHeight * 0.92, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+        const page = dir => box.scrollBy({ top: dir * box.clientHeight * 0.92, behavior: calm() ? 'auto' : 'smooth' })
         onReady({ next: () => page(1), prev: () => page(-1), left: () => page(-1), right: () => page(1), goTo: t => goPage(typeof t === 'number' ? t : t?.page ?? 0), goToFraction: f => goPage(Math.min(count - 0.001, f * count)), toc: d.toc, excerpt: () => '', fixed: true })
         report()
         return () => { clearTimeout(t); io.disconnect(); box.removeEventListener('scroll', onScroll); removeEventListener('resize', onResize); live.forEach(j => { j.cancelled = true; j.cancel?.() }) }

@@ -73,7 +73,10 @@ export function toast(text, action) {
     setTimeout(() => dismiss(id), action ? 12_000 : 5000)
     return id
 }
-export const dismiss = id => setState(s => ({ toasts: s.toasts.filter(t => t.id !== id) }))
+export function dismiss(id) {
+    setState(s => ({ toasts: s.toasts.map(t => t.id === id ? { ...t, leaving: true } : t) }))
+    setTimeout(() => setState(s => ({ toasts: s.toasts.filter(t => t.id !== id) })), 220)
+}
 
 // Прогресс чтения: сначала сохраняем у себя, потом отправляем. Без сети он ждёт в очереди.
 const pending = () => read('pending', {})

@@ -4,13 +4,16 @@ import { Cover, Dialog, Icon, LANGS, go } from './ui.jsx'
 import { BookCell } from './Shelf.jsx'
 import { watchProcessing } from './upload.js'
 
+// Подборки остаются под рукой: при возвращении видны сразу, а свежие подгружаются следом.
+const homes = {}
+
 export function Catalog() {
     const { genres } = useApp()
     const [lang, setLang] = useState(store.read('catalogLang', ''))
     const [genre, setGenre] = useState('')
     const [draft, setDraft] = useState('')
     const [q, setQ] = useState('')
-    const [home, setHome] = useState(null)
+    const [home, setHome] = useState(homes[lang] ?? null)
     const [found, setFound] = useState(null)
     const [error, setError] = useState('')
     const [loading, setLoading] = useState(false)
@@ -40,10 +43,12 @@ export function Catalog() {
         }
         setLoading(false)
     }
-    useEffect(() => { document.title = 'Библиотеки, Easybook'; setFound(null); if (!searching) setHome(null); load(1); return () => abort.current?.abort() }, [q, genre, lang, attempt])
+    useEffect(() => { document.title = 'Библиотеки, Easybook'; setFound(null); if (!searching) setHome(homes[lang] ?? null); load(1); return () => abort.current?.abort() }, [q, genre, lang, attempt])
 
     // Первая загрузка большого каталога занимает до минуты, обновим страницу сами.
     useEffect(() => { if (!filling) return; const t = setTimeout(() => setAttempt(a => a + 1), 8000); return () => clearTimeout(t) }, [filling, attempt])
+
+    useEffect(() => { if (home) homes[lang] = home }, [home])
 
     const onShelf = (book, shelfId) => {
         const mark = list => list?.map(b => b.source === book.source && b.id === book.id ? { ...b, shelfId } : b)
@@ -71,7 +76,7 @@ export function Catalog() {
             </div>
             {filling && <p class="hint" role="status">Каталог Project Gutenberg ещё загружается. Книги появятся здесь сами.</p>}
             {error && <p class="nothing" role="alert">{error} <button class="text-button" onClick={() => setAttempt(attempt + 1)}>Повторить</button></p>}
-            {loading && !found && !error && <ul class="shelf ghost" aria-label="Загружаем книги">{Array.from({ length: 12 }, (_, i) => <li class="cell" key={i}><span class="cell-open"><span class="cover" style={{ '--ratio': 0.67 }}><span class="cloth blank" /></span></span></li>)}</ul>}
+            {loading && !found && !error && (searching || !home) && <ul class="shelf ghost" aria-label="Загружаем книги">{Array.from({ length: 12 }, (_, i) => <li class="cell" key={i}><span class="cell-open"><span class="cover" style={{ '--ratio': 0.67 }}><span class="cloth blank" /></span></span></li>)}</ul>}
             {searching && found && !error && (
                 <section aria-label="Найденные книги">
                     {found.books.length ? <ul class="shelf">{cells(found.books)}</ul> : <p class="nothing">Ничего не нашлось. Попробуйте другой язык или одно слово из названия.</p>}

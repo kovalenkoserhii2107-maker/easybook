@@ -1,21 +1,24 @@
-import { useState } from 'preact/hooks'
+import { useRef, useState } from 'preact/hooks'
 import { api, mergeBook, setState, toast, useApp } from './api.js'
+import { useSwap } from './motion.js'
 import { Cover, Dialog, Icon, LANGS, percent, go } from './ui.jsx'
 
 const size = n => n > 1048576 ? `${(n / 1048576).toFixed(1).replace('.', ',')} МБ` : `${Math.max(1, Math.round(n / 1024))} КБ`
 
 export function BookDialog({ book, onClose }) {
     const { genres } = useApp()
-    const [mode, setMode] = useState('view')
+    const [mode, setMode, swap] = useSwap('view')
     const [covers, setCovers] = useState(null)
     const [busy, setBusy] = useState(false)
+    const shut = useRef()
     const run = async fn => { setBusy(true); try { await fn() } catch (e) { toast(e.message) } setBusy(false) }
     const patch = body => run(async () => { mergeBook((await api(`/books/${book.id}`, { method: 'PATCH', body })).book) })
     const setCover = opts => run(async () => { mergeBook((await api(`/books/${book.id}/cover`, { method: 'PUT', ...opts })).book); setMode('view') })
     const names = book.genres.map(id => genres.find(g => g.id === id)?.name).filter(Boolean)
 
     return (
-        <Dialog onClose={onClose} label={book.title}>
+        <Dialog onClose={onClose} label={book.title} control={shut}>
+            <div class={swap} key={mode}>
             {mode === 'view' && (
                 <div class="about">
                     <Cover book={book} progress={book.progress} finished={!!book.finishedAt} size="cover-large" />
@@ -85,14 +88,15 @@ export function BookDialog({ book, onClose }) {
                     <div class="actions">
                         <button class="button danger" disabled={busy} onClick={() => run(async () => {
                             await api(`/books/${book.id}`, { method: 'DELETE' })
+                            await shut.current()
                             setState(s => ({ books: s.books.filter(b => b.id !== book.id) }))
-                            onClose()
                             toast(`«${book.title}» убрана с полки.`)
                         })}><Icon name="trash" />Убрать с полки</button>
                         <button class="button quiet" onClick={() => setMode('view')}>Оставить</button>
                     </div>
                 </div>
             )}
+            </div>
         </Dialog>
     )
 }

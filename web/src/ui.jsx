@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { useApp, dismiss } from './api.js'
+import { settle, useRibbon, useSheet, useSmoothHeight, useThumb } from './motion.js'
 
 const I = {
     shelf: 'M4 20h16M6 20V6h3v14M11 20V4h3v16M16.2 20 15 8.300l2.900-.3L19.200 20',
@@ -14,14 +15,35 @@ export const Icon = ({ name, fill }) => (
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill={fill ? 'currentColor' : 'none'} stroke="currentColor" stroke-width={name === 'more' ? 3 : 1.7} stroke-linecap="round" stroke-linejoin="round"><path d={I[name]} /></svg>
 )
 
-export function Dialog({ onClose, label, children, wide }) {
+/** Выбор одного из нескольких: ползунок переезжает под нажатую кнопку. */
+export function Segments({ label, value, options, onPick }) {
+    const ref = useThumb('[aria-pressed="true"]')
+    return (
+        <div class="segments" role="group" aria-label={label} ref={ref}>
+            {options.map(([k, v]) => <button type="button" key={k} aria-pressed={value === k} onClick={() => onPick(k)}>{v}</button>)}
+        </div>
+    )
+}
+
+/** `control` получает функцию, которая закрывает окно и ждёт, пока оно уйдёт с экрана. */
+export function Dialog({ onClose, label, children, control }) {
     const ref = useRef()
+    const leaving = useRef(null)
+    const shut = () => leaving.current ??= (async () => {
+        ref.current.classList.add('leaving')
+        await settle(ref.current)
+        if (ref.current?.open) ref.current.close()
+    })()
+    useImperativeHandle(control, () => shut, [])
+    useSmoothHeight(ref)
+    useSheet(ref, shut)
     useEffect(() => { const d = ref.current; d.showModal(); return () => d.open && d.close() }, [])
     return (
-        <dialog ref={ref} class={`dialog ${wide ? 'dialog-wide' : ''}`} aria-label={label} onClose={onClose}
-            onPointerDown={e => { if (e.target === ref.current) ref.current.close() }}>
+        <dialog ref={ref} class="dialog" aria-label={label} onClose={onClose} onCancel={e => { if (e.target === ref.current) { e.preventDefault(); shut() } }}
+            onPointerDown={e => { if (e.target === ref.current) shut() }}>
+            <span class="grab" aria-hidden="true" />
             <div class="dialog-body">
-                <button class="icon-button dialog-close" onClick={() => ref.current.close()} aria-label="Закрыть"><Icon name="close" /></button>
+                <button class="icon-button dialog-close" onClick={shut} aria-label="Закрыть"><Icon name="close" /></button>
                 {children}
             </div>
         </dialog>
@@ -33,7 +55,7 @@ export function Toasts() {
     return (
         <div class="toasts" role="status">
             {toasts.map(t => (
-                <div class="toast" key={t.id}>
+                <div class={`toast ${t.leaving ? 'leaving' : ''}`} key={t.id}>
                     <span>{t.text}</span>
                     {t.action && <button onClick={() => { dismiss(t.id); t.action.run() }}>{t.action.label}</button>}
                 </div>
@@ -50,12 +72,17 @@ export function Cover({ book, progress, finished, size }) {
     const [broken, setBroken] = useState(false)
     const src = !broken && book.cover
     const p = finished ? 1 : progress ?? 0
+    const id = book.shelfId ?? book.id
+    const ribbon = useRibbon(id, p)
+    const img = useRef()
+    // Обложка проявляется, когда загрузилась. Уже загруженная видна сразу.
+    useLayoutEffect(() => { if (img.current && !img.current.complete) img.current.classList.add('wait') }, [src])
     return (
-        <span class={`cover ${size ?? ''}`} style={{ '--ratio': src ? Math.min(1.1, Math.max(0.5, book.coverRatio ?? 0.67)) : 0.67 }}>
+        <span class={`cover ${size ?? ''}`} data-cover={id} style={{ '--ratio': src ? Math.min(1.1, Math.max(0.5, book.coverRatio ?? 0.67)) : 0.67 }}>
             {src
-                ? <img src={src} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
+                ? <img ref={img} src={src} alt="" loading="lazy" decoding="async" onLoad={e => e.target.classList.remove('wait')} onError={() => setBroken(true)} />
                 : <span class="cloth" style={{ background: CLOTH[hash(book.title) % CLOTH.length] }}><b style={{ '--fit': fit(book.title) }}>{book.title}</b><i>{book.author}</i></span>}
-            {p > 0 && <span class="ribbon" style={{ '--read': p }} />}
+            {p > 0 && <span class="ribbon" ref={ribbon} style={{ '--read': p }} />}
         </span>
     )
 }

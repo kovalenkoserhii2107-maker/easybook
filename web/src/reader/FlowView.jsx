@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
 import { makeBook } from 'foliate-js/view.js'
+import { calm } from '../motion.js'
 import { bookCss, MARGINS, THEMES } from './settings.js'
 
 const labelOf = x => typeof x === 'string' ? x : x ? Object.values(x)[0] : ''
@@ -24,7 +25,7 @@ export function FlowView({ blob, ext, start, settings, onReady, onMove, onTap, o
         r.setAttribute('max-inline-size', `${Math.round(m.width * Math.max(0.85, s.size / 20))}px`)
         r.setAttribute('margin', phone ? '44px' : '56px')
         r.setAttribute('max-column-count', '2')
-        r.toggleAttribute('animated', !matchMedia('(prefers-reduced-motion: reduce)').matches)
+        r.toggleAttribute('animated', !calm())
         r.setStyles?.(bookCss(s))
     }
 
@@ -32,8 +33,19 @@ export function FlowView({ blob, ext, start, settings, onReady, onMove, onTap, o
         let dead = false
         const el = document.createElement('foliate-view')
         const press = { moved: false }
+        // Пока страница переворачивается, движок не слышит новых нажатий. Одно запоминаем, чтобы быстрое листание не терялось.
+        let turning = false, queued = null
+        const turn = async way => {
+            if (turning) { queued = way; return }
+            turning = true
+            try { await el[way]() } catch (e) { console.warn(e) }
+            turning = false
+            const more = queued
+            queued = null
+            if (more && !dead) turn(more)
+        }
         const nav = {
-            next: () => el.next(), prev: () => el.prev(), left: () => el.goLeft(), right: () => el.goRight(),
+            next: () => turn('next'), prev: () => turn('prev'), left: () => turn('goLeft'), right: () => turn('goRight'),
             goTo: t => el.goTo(t), goToFraction: f => el.goToFraction(f), toc: [],
             search: q => el.search({ query: q }), clearSearch: () => el.clearSearch(),
             excerpt: () => el.lastLocation?.range?.toString().replace(/\s+/g, ' ').trim().slice(0, 160) ?? '',
@@ -45,7 +57,7 @@ export function FlowView({ blob, ext, start, settings, onReady, onMove, onTap, o
             if (img) return props.current.onImage(img.currentSrc || img.src || img.href?.baseVal, img.alt)
             const w = innerWidth
             const zone = props.current.settings.flow === 'scrolled' && !el.isFixedLayout ? 'middle' : x < w * 0.27 ? 'left' : x > w * 0.73 ? 'right' : 'middle'
-            zone === 'left' ? el.goLeft() : zone === 'right' ? el.goRight() : props.current.onTap()
+            zone === 'left' ? turn('goLeft') : zone === 'right' ? turn('goRight') : props.current.onTap()
         }
         let wheelAt = 0
         const atEnd = () => el.renderer.viewSize - el.renderer.end <= 4
@@ -74,7 +86,8 @@ export function FlowView({ blob, ext, start, settings, onReady, onMove, onTap, o
         el.addEventListener('wheel', wheel, { passive: true })
         el.addEventListener('external-link', e => { if (!/^(https?|mailto):/i.test(e.detail.href)) e.preventDefault() })
         el.addEventListener('relocate', ({ detail: d }) => {
-            if (dead) return
+            // Пока страница не разложена, движок ещё не знает места.
+            if (dead || !Number.isFinite(d.fraction ?? 0)) return
             props.current.onMove({ position: { mode: 'flow', cfi: d.cfi, label: labelOf(d.tocItem?.label).trim() || undefined }, fraction: Math.min(1, Math.max(0, d.fraction ?? 0)), href: d.tocItem?.href, minutes: d.time?.total })
         })
         ;(async () => {
@@ -103,6 +116,6 @@ export function FlowView({ blob, ext, start, settings, onReady, onMove, onTap, o
         return () => { dead = true; removeEventListener('resize', layout); try { el.close() } catch { /* не успела открыться */ } el.remove(); view.current = null }
     }, [blob])
 
-    useEffect(layout, [settings])
+    useLayoutEffect(layout, [settings])
     return <div class="flow" ref={host} style={{ background: THEMES[settings.theme].bg }} />
 }

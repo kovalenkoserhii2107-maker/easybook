@@ -1,32 +1,82 @@
 import '@fontsource-variable/geologica/wght.css'
 import './style.css'
 import { render } from 'preact'
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { boot, flushProgress, loadShelf, useApp, getState } from './api.js'
-import { Toasts, Icon, Link } from './ui.jsx'
+import { calm, coverOf, fly, tick, useLinger, useThumb } from './motion.js'
+import { Cover, Toasts, Icon, Link } from './ui.jsx'
+import { THEMES, loadSettings } from './reader/themes.js'
 import { Login } from './Login.jsx'
 import { Shelf } from './Shelf.jsx'
 import { Catalog } from './Catalog.jsx'
 import { uploadFiles } from './upload.js'
 
+const readId = path => /^\/read\/([\w-]+)/.exec(path)?.[1]
+
+/** Пока книга открывается, на экране её обложка. Текст проявляется поверх. */
 function LazyReader({ id }) {
     const [View, setView] = useState(null)
     const [failed, setFailed] = useState(false)
+    const [opened, setOpened] = useState(false)
+    const [book] = useState(() => getState().books?.find(b => b.id === id))
+    const [bg] = useState(() => THEMES[loadSettings().theme].bg)
+    const since = useRef(Date.now())
     useEffect(() => { import('./reader/Reader.jsx').then(m => setView(() => m.Reader), () => setFailed(true)) }, [])
+    // Обложке нужно время долететь до середины.
+    const onOpen = () => setTimeout(() => setOpened(true), calm() ? 0 : Math.max(0, 420 - (Date.now() - since.current)))
     if (failed) return <p class="center">Читалка не загрузилась. Проверьте интернет и обновите страницу.</p>
-    return View ? <View id={id} key={id} /> : <div class="center" role="status">Открываем книгу…</div>
+    return (
+        <>
+            <div class={`reader-stage ${opened ? 'leaving' : ''}`} style={{ '--bg': bg }} aria-hidden="true">{book && <Cover book={book} progress={book.progress} finished={!!book.finishedAt} />}</div>
+            {View && <View id={id} opening={!opened} onOpen={onOpen} />}
+        </>
+    )
+}
+
+function Tabs({ catalog }) {
+    const ref = useThumb('[aria-current]')
+    return (
+        <nav class="tabs" aria-label="Разделы" ref={ref}>
+            <Link href="/" aria-current={!catalog ? 'page' : undefined}><Icon name="shelf" />Полка</Link>
+            <Link href="/library" aria-current={catalog ? 'page' : undefined}><Icon name="globe" />Библиотеки</Link>
+        </nav>
+    )
 }
 
 function App() {
     const { user, offline } = useApp()
     const [path, setPath] = useState(location.pathname)
+    const [arrive, setArrive] = useState(false)
     const [drag, setDrag] = useState(false)
     useEffect(() => {
-        const on = () => { setPath(location.pathname); if (!location.pathname.startsWith('/read/')) window.scrollTo(0, 0) }
+        history.scrollRestoration = 'manual'
+        let shown = location.pathname, shelfY = 0
+        const on = e => {
+            const was = shown, next = shown = location.pathname
+            if (was === next) return readId(next) ? undefined : window.scrollTo({ top: 0, behavior: calm() ? 'auto' : 'smooth' })
+            const from = readId(was), to = readId(next)
+            if (was === '/' && to) shelfY = window.scrollY
+            const update = async () => {
+                setArrive(!from && !to)
+                setPath(next)
+                await tick()
+                if (!to) window.scrollTo(0, from && next === '/' ? shelfY : 0)
+            }
+            // Если браузер уже показал свой жест «назад», второй раз не анимируем.
+            if (e.hasUAVisualTransition || !from === !to) return update()
+            if (to) fly(() => coverOf(to), update, () => document.querySelector('.reader-stage .cover'))
+            else fly(() => {
+                // Обложка всё время ждёт под страницей: возвращаем её на середину и отправляем на полку.
+                const el = document.querySelector('.reader-stage .cover')
+                el?.classList.add('ready')
+                return el
+            }, update, () => coverOf(from), 'home')
+        }
         addEventListener('popstate', on)
         return () => removeEventListener('popstate', on)
     }, [])
-    const reading = /^\/read\/([\w-]+)/.exec(path)?.[1]
+    const reading = readId(path)
+    const dropping = useLinger(drag ? 'on' : null, 250)
     useEffect(() => {
         if (!user || reading) return
         // Файл можно бросить в любое место окна.
@@ -43,23 +93,20 @@ function App() {
 
     if (user === undefined) return <div class="center" role="status">Загружаем полку…</div>
     if (!user) return <><Login /><Toasts /></>
-    if (reading) return <><LazyReader id={reading} /><Toasts /></>
+    if (reading) return <><LazyReader id={reading} key={reading} /><Toasts /></>
     const catalog = path.startsWith('/library')
     return (
         <>
             <header class="top">
                 <Link href="/" class="brand">Easybook</Link>
-                <nav class="tabs" aria-label="Разделы">
-                    <Link href="/" aria-current={!catalog ? 'page' : undefined}><Icon name="shelf" />Полка</Link>
-                    <Link href="/library" aria-current={catalog ? 'page' : undefined}><Icon name="globe" />Библиотеки</Link>
-                </nav>
+                <Tabs catalog={catalog} />
                 <label class="button add"><Icon name="plus" /><span>Загрузить книгу</span>
                     <input type="file" multiple class="hidden-input" onChange={e => { uploadFiles(e.target.files); e.target.value = '' }} />
                 </label>
             </header>
             {offline && <p class="offline" role="status">Нет связи. Открываются книги, которые вы уже читали на этом устройстве, а прогресс сохранится, когда связь вернётся.</p>}
-            <main>{catalog ? <Catalog /> : <Shelf />}</main>
-            {drag && <div class="drop" aria-hidden="true"><p>Отпустите, и книга встанет на полку</p></div>}
+            <main key={catalog} class={arrive ? 'arrive' : ''}>{catalog ? <Catalog /> : <Shelf />}</main>
+            {dropping && <div class={`drop ${drag ? '' : 'leaving'}`} aria-hidden="true"><p>Отпустите, и книга встанет на полку</p></div>}
             <Toasts />
         </>
     )

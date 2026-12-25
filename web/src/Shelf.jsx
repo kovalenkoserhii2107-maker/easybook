@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'preact/hooks'
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { api, forget, setState, useApp } from './api.js'
-import { Cover, Icon, Link, percent, go } from './ui.jsx'
+import { useGlide } from './motion.js'
+import { Cover, Icon, Link, Segments, percent, go } from './ui.jsx'
 import { BookDialog } from './BookDialog.jsx'
 import { watchProcessing } from './upload.js'
 
@@ -11,7 +12,7 @@ const coll = new Intl.Collator('ru', { numeric: true })
 
 export function BookCell({ book, onOpen, onMore, sub }) {
     return (
-        <li class={`cell ${book.status ?? ''}`}>
+        <li class={`cell ${book.status ?? ''}`} data-key={book.id} data-fresh={Date.now() - book.addedAt < 15_000 ? '1' : undefined}>
             <button class="cell-open" onClick={onOpen} aria-label={`${book.title}, ${book.author}`}>
                 <Cover book={book} progress={book.progress} finished={!!book.finishedAt} />
                 <span class="cell-text"><b>{book.title}</b><span>{sub ?? book.author}</span></span>
@@ -21,13 +22,19 @@ export function BookCell({ book, onOpen, onMore, sub }) {
     )
 }
 
+// Вернулись из книги — полка такая же, какой её оставили.
+const kept = { state: 'all', genre: '', sort: 'recent', query: '' }
+
 export function Shelf() {
     const { books, genres, uploads, user } = useApp()
-    const [state, setStateFilter] = useState('all')
-    const [genre, setGenre] = useState('')
-    const [sort, setSort] = useState('recent')
-    const [query, setQuery] = useState('')
+    const [state, setStateFilter] = useState(kept.state)
+    const [genre, setGenre] = useState(kept.genre)
+    const [sort, setSort] = useState(kept.sort)
+    const [query, setQuery] = useState(kept.query)
     const [open, setOpen] = useState(null)
+    const shelf = useRef()
+    useGlide(shelf)
+    Object.assign(kept, { state, genre, sort, query })
     useEffect(() => { document.title = 'Easybook'; if (books?.some(b => b.status === 'processing')) watchProcessing() }, [books])
 
     const list = books ?? []
@@ -70,10 +77,8 @@ export function Shelf() {
             {(list.length > 0 || uploads.length > 0) && (
                 <section aria-label="Книги на полке">
                     <div class="filters">
-                        <div class="segments" role="group" aria-label="Состояние">
-                            {Object.entries(STATES).map(([k, v]) => <button key={k} aria-pressed={state === k} onClick={() => setStateFilter(k)}>{v}</button>)}
-                        </div>
-                        <label class="field-search"><Icon name="search" /><input type="search" placeholder="Найти на полке" aria-label="Поиск по полке" value={query} onInput={e => setQuery(e.target.value)} /></label>
+                        <Segments label="Состояние" value={state} options={Object.entries(STATES)} onPick={setStateFilter} />
+                        <label class="field-search"><Icon name="search" /><input type="search" placeholder="Поиск" aria-label="Поиск по полке" value={query} onInput={e => setQuery(e.target.value)} /></label>
                         <select aria-label="Порядок" value={sort} onChange={e => setSort(e.target.value)}>{Object.entries(SORTS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
                     </div>
                     {present.size > 0 && (
@@ -82,9 +87,9 @@ export function Shelf() {
                             {genres.filter(g => present.has(g.id)).map(g => <button key={g.id} aria-pressed={genre === g.id} onClick={() => setGenre(genre === g.id ? '' : g.id)}>{g.name}</button>)}
                         </div>
                     )}
-                    <ul class="shelf">
+                    <ul class="shelf" ref={shelf}>
                         {uploads.map(u => (
-                            <li class="cell processing" key={`u${u.id}`}>
+                            <li class="cell processing" key={`u${u.id}`} data-key={`u${u.id}`} data-fresh="1">
                                 <span class="cell-open"><span class="cover" style={{ '--ratio': 0.67 }}><span class="cloth loading" style={{ '--done': u.done }}><b>{u.name}</b></span></span>
                                     <span class="cell-text"><b>{u.name}</b><span>{u.done < 1 ? `Загружаем, ${percent(u.done)}` : 'Почти готово…'}</span></span></span>
                             </li>

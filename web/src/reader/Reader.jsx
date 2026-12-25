@@ -1,14 +1,15 @@
 import '@fontsource-variable/literata/wght.css'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { api, flushProgress, getState, localProgress, mergeBook, saveProgress, store, toast } from '../api.js'
-import { Icon, go, percent } from '../ui.jsx'
+import { dissolve, useLinger, useSheet, useSwap } from '../motion.js'
+import { Icon, Segments, go, percent } from '../ui.jsx'
 import { FlowView } from './FlowView.jsx'
 import { PagesView } from './PagesView.jsx'
 import { FONTS, MARGINS, THEMES, fontFaces, loadSettings, saveSettings } from './settings.js'
 
 const uid = () => crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
 
-export function Reader({ id }) {
+export function Reader({ id, opening, onOpen }) {
     const [book, setBook] = useState(null)
     const [mode, setMode] = useState(null)
     const [file, setFile] = useState(null)
@@ -26,7 +27,13 @@ export function Reader({ id }) {
     const known = useRef(null)
     const ready = useRef(false)
     const theme = THEMES[settings.theme]
-    const change = patch => setSettings(s => { const n = { ...s, ...patch }; saveSettings(n); return n })
+    // Ползунок едет за пальцем сразу, а книга переходит, когда его отпустили.
+    const [scrub, setScrub] = useState(null)
+    const shownPanel = useLinger(panel), shownImage = useLinger(image, 260)
+    const change = patch => {
+        const apply = () => setSettings(s => { const n = { ...s, ...patch }; saveSettings(n); return n })
+        patch.theme ? dissolve(apply) : apply()
+    }
     const close = () => history.state?.inner ? history.back() : go('/', true)
     const saveMarks = list => { setMarks(list); store.write('marks', { ...store.read('marks', {}), [id]: list }) }
 
@@ -93,7 +100,7 @@ export function Reader({ id }) {
         position.mode === 'flow' ? nav?.goTo(position.cfi) : nav?.goTo(position)
     }
     const onMove = p => {
-        setPlace(p)
+        setPlace(p); setScrub(null)
         // Само открытие книги — ещё не чтение: не перетираем прогресс с другого устройства.
         if (!ready.current) return
         const last = start.current
@@ -102,7 +109,8 @@ export function Reader({ id }) {
         known.current = Date.now()
         saveProgress(id, p.position, p.fraction)
     }
-    const onReady = n => { setNav(n); setTimeout(() => { ready.current = true }, 300); setTimeout(() => setChrome(c => panel ? c : false), 2200) }
+    useEffect(() => { if (error) onOpen() }, [error])
+    const onReady = n => { setNav(n); onOpen(); setTimeout(() => { ready.current = true }, 300); setTimeout(() => setChrome(c => panel ? c : false), 2200) }
 
     useEffect(() => {
         const key = e => {
@@ -139,8 +147,10 @@ export function Reader({ id }) {
     const vars = { '--bg': theme.bg, '--fg': theme.fg, '--dim': theme.dim, '--panel': theme.panel, '--link': theme.link, colorScheme: theme.dark ? 'dark' : 'light' }
     if (error) return <main class="center"><p role="alert">{error}</p><button class="button" onClick={() => go('/', true)}>Вернуться на полку</button></main>
     const View = mode === 'pages' ? PagesView : FlowView
+    const at = scrub ?? place?.fraction ?? start.current?.fraction ?? 0
+    const togglePanel = p => setPanel(panel === p ? null : p)
     return (
-        <div class={`reader ${chrome || panel ? 'with-chrome' : ''} reader-${mode}`} style={vars}>
+        <div class={`reader ${chrome || panel ? 'with-chrome' : ''} ${opening ? 'opening' : ''} ${nav ? '' : 'waiting'} reader-${mode}`} style={vars}>
             {blob && <View key={mode} blob={blob} ext={book.files[mode]} start={start.current} settings={settings} onReady={onReady} onMove={onMove}
                 onTap={() => panel ? setPanel(null) : setChrome(c => !c)} onImage={(src, alt) => setImage({ src, alt })} onError={() => setError('Эту книгу не получилось показать: файл устроен необычно.')} />}
             {!nav && <p class="reader-wait" role="status">Открываем книгу…</p>}
@@ -149,35 +159,46 @@ export function Reader({ id }) {
                 <button class="icon-button" onClick={close} aria-label="Вернуться на полку"><Icon name="back" /></button>
                 <p class="reader-title">{book?.title}</p>
                 <button class="icon-button" onClick={toggleMark} aria-pressed={!!marked} aria-label={marked ? 'Снять закладку' : 'Поставить закладку'}><Icon name="mark" fill={!!marked} /></button>
-                <button class="icon-button" onClick={() => setPanel(panel === 'toc' ? null : 'toc')} aria-expanded={panel === 'toc'} aria-label="Содержание, закладки и поиск"><Icon name="list" /></button>
-                <button class="icon-button" onClick={() => setPanel(panel === 'look' ? null : 'look')} aria-expanded={panel === 'look'} aria-label="Вид страницы"><Icon name="text" /></button>
+                <button class="icon-button" onClick={() => togglePanel('toc')} aria-expanded={panel === 'toc'} aria-label="Содержание, закладки и поиск"><Icon name="list" /></button>
+                <button class="icon-button" onClick={() => togglePanel('look')} aria-expanded={panel === 'look'} aria-label="Вид страницы"><Icon name="text" /></button>
             </header>
 
             {place && <div class="reader-line" aria-hidden="true"><span>{place.position.label ?? ''}</span><span>{percent(place.fraction)}</span></div>}
             <footer class="reader-bottom" inert={!(chrome || panel)}>
-                <input type="range" min="0" max="1" step="0.001" value={place?.fraction ?? 0} aria-label="Место в книге" aria-valuetext={percent(place?.fraction ?? 0)} onChange={e => nav?.goToFraction(Number(e.target.value))} style={{ '--at': place?.fraction ?? 0 }} />
-                <p><span>{place?.position.label ?? ''}</span><span>{[percent(place?.fraction ?? 0), left].filter(Boolean).join(', ')}</span></p>
+                <input type="range" min="0" max="1" step="0.001" value={at} aria-label="Место в книге" aria-valuetext={percent(at)} onInput={e => setScrub(Number(e.target.value))} onChange={e => nav?.goToFraction(Number(e.target.value))} style={{ '--at': at }} />
+                <p><span>{place?.position.label ?? ''}</span><span>{[percent(at), scrub == null && left].filter(Boolean).join(', ')}</span></p>
             </footer>
 
-            {panel === 'toc' && <TocPanel nav={nav} place={place} marks={marks} onGo={t => { nav.goTo(t); if (innerWidth < 900) setPanel(null) }} onMark={m => { jump(m.position, m.fraction); if (innerWidth < 900) setPanel(null) }}
-                onDrop={async m => saveMarks((await api(`/books/${id}/bookmarks/${m.id}`, { method: 'DELETE' }).catch(() => ({ bookmarks: marks }))).bookmarks)} onClose={() => setPanel(null)} />}
-            {panel === 'look' && <LookPanel settings={settings} change={change} book={book} mode={mode} fixed={nav?.fixed} onMode={switchMode} onClose={() => setPanel(null)} />}
-            {image && <button class="lightbox" onClick={() => setImage(null)} aria-label="Закрыть картинку"><img src={image.src} alt={image.alt ?? ''} /></button>}
+            {shownPanel && <Panel title={shownPanel === 'toc' ? 'Навигация' : 'Вид страницы'} leaving={!panel} onClose={() => setPanel(null)}>
+                {shownPanel === 'toc' ? <TocPanel nav={nav} place={place} marks={marks} onGo={t => { nav.goTo(t); if (innerWidth < 900) setPanel(null) }} onMark={m => { jump(m.position, m.fraction); if (innerWidth < 900) setPanel(null) }}
+                onDrop={async m => saveMarks((await api(`/books/${id}/bookmarks/${m.id}`, { method: 'DELETE' }).catch(() => ({ bookmarks: marks }))).bookmarks)} />
+                    : <LookPanel settings={settings} change={change} book={book} mode={mode} fixed={nav?.fixed} onMode={switchMode} />}
+            </Panel>}
+            {shownImage && <button class={`lightbox ${image ? '' : 'leaving'}`} onClick={() => setImage(null)} aria-label="Закрыть картинку"><img src={shownImage.src} alt={shownImage.alt ?? ''} /></button>}
         </div>
     )
 }
 
-function Panel({ title, onClose, children }) {
+function Panel({ title, leaving, onClose, children }) {
+    const ref = useRef()
+    useSheet(ref, onClose)
+    // Открыли снова, пока шторка уходила: возвращаем её на место.
+    useEffect(() => { if (!leaving) { ref.current.style.translate = ''; ref.current.style.removeProperty('--pull') } }, [leaving])
     return (
-        <aside class="panel" aria-label={title}>
+        <aside class={`panel ${leaving ? 'leaving' : ''}`} aria-label={title} inert={leaving} ref={ref}>
+            <span class="grab" aria-hidden="true" />
             <div class="panel-head"><h2>{title}</h2><button class="icon-button" onClick={onClose} aria-label="Закрыть"><Icon name="close" /></button></div>
             {children}
         </aside>
     )
 }
 
-function TocPanel({ nav, place, marks, onGo, onMark, onDrop, onClose }) {
-    const [tab, setTab] = useState('toc')
+const Stepper = ({ show, less, more, onStep, atMin, atMax }) => (
+    <div class="stepper"><button onClick={() => onStep(-1)} disabled={atMin} aria-label={less}><Icon name="minus" /></button><output>{show}</output><button onClick={() => onStep(1)} disabled={atMax} aria-label={more}><Icon name="plus" /></button></div>
+)
+
+function TocPanel({ nav, place, marks, onGo, onMark, onDrop }) {
+    const [tab, setTab, swap] = useSwap('toc')
     const [found, setFound] = useState(null)
     const run = useRef(0)
     const current = useRef()
@@ -205,13 +226,9 @@ function TocPanel({ nav, place, marks, onGo, onMark, onDrop, onClose }) {
         })}</ol>
     )
     return (
-        <Panel title="Навигация" onClose={onClose}>
-            <div class="segments" role="group">
-                <button aria-pressed={tab === 'toc'} onClick={() => setTab('toc')}>Содержание</button>
-                <button aria-pressed={tab === 'marks'} onClick={() => setTab('marks')}>Закладки</button>
-                {nav?.search && !nav.fixed && <button aria-pressed={tab === 'search'} onClick={() => setTab('search')}>Поиск</button>}
-            </div>
-            <div class="panel-scroll">
+        <>
+            <Segments label="Раздел" value={tab} onPick={setTab} options={[['toc', 'Содержание'], ['marks', 'Закладки'], ...(nav?.search && !nav.fixed ? [['search', 'Поиск']] : [])]} />
+            <div class={`panel-scroll ${swap}`} key={tab}>
                 {tab === 'toc' && (nav?.toc?.length ? <nav class="toc" aria-label="Содержание">{tree(nav.toc)}</nav> : <p class="hint">В этой книге нет содержания.</p>)}
                 {tab === 'marks' && (marks.length ? <ul class="marks">{marks.map(m => (
                     <li key={m.id}><button onClick={() => onMark(m)}><b>{m.label || 'Закладка'}, {percent(m.fraction)}</b><span>{m.excerpt}</span></button>
@@ -223,37 +240,32 @@ function TocPanel({ nav, place, marks, onGo, onMark, onDrop, onClose }) {
                     {found && <ul class="marks">{found.list.map((r, i) => <li key={i}><button onClick={() => onGo(r.cfi)}><b>{r.label}</b><span>{r.excerpt.pre}<mark>{r.excerpt.match}</mark>{r.excerpt.post}</span></button></li>)}</ul>}
                 </>}
             </div>
-        </Panel>
+        </>
     )
 }
 
-function LookPanel({ settings: s, change, book, mode, fixed, onMode, onClose }) {
+function LookPanel({ settings: s, change, book, mode, fixed, onMode }) {
     // Названия шрифтов показываем ими самими.
     const faces = useMemo(() => Object.keys(FONTS).filter(f => FONTS[f].stack).map(fontFaces).join('\n'), [])
     const step = (key, d, min, max) => change({ [key]: Math.round(Math.min(max, Math.max(min, s[key] + d)) * 100) / 100 })
-    const Stepper = ({ k, d, min, max, show, less, more }) => (
-        <div class="stepper"><button onClick={() => step(k, -d, min, max)} disabled={s[k] <= min} aria-label={less}><Icon name="minus" /></button><output>{show}</output><button onClick={() => step(k, d, min, max)} disabled={s[k] >= max} aria-label={more}><Icon name="plus" /></button></div>
-    )
-    const Choice = ({ value, options, onPick, label }) => (
-        <div class="segments" role="group" aria-label={label}>{options.map(([k, v]) => <button key={k} aria-pressed={value === k} onClick={() => onPick(k)}>{v}</button>)}</div>
-    )
+    const range = (k, d, min, max) => ({ onStep: dir => step(k, dir * d, min, max), atMin: s[k] <= min, atMax: s[k] >= max })
     return (
-        <Panel title="Вид страницы" onClose={onClose}>
+        <>
             <style>{faces}</style>
             <div class="panel-scroll look">
-                {book.modes.length > 1 && <Choice label="Как показывать" value={mode} onPick={onMode} options={[['flow', 'Текстом'], ['pages', 'Как в оригинале']]} />}
+                {book.modes.length > 1 && <Segments label="Как показывать" value={mode} onPick={onMode} options={[['flow', 'Текстом'], ['pages', 'Как в оригинале']]} />}
                 <h3>Фон</h3>
                 <div class="swatches" role="group" aria-label="Фон">{Object.entries(THEMES).map(([k, t]) => <button key={k} aria-pressed={s.theme === k} onClick={() => change({ theme: k })} style={{ background: t.bg, color: t.fg }}>{t.name}</button>)}</div>
-                {mode === 'pages' ? <><h3>Масштаб</h3><Stepper k="zoom" d={0.25} min={0.5} max={4} show={`${Math.round(s.zoom * 100)} %`} less="Уменьшить" more="Увеличить" /></> : !fixed && <>
-                    <h3>Размер текста</h3><Stepper k="size" d={1} min={12} max={40} show={s.size} less="Мельче" more="Крупнее" />
+                {mode === 'pages' ? <><h3>Масштаб</h3><Stepper {...range('zoom', 0.25, 0.5, 4)} show={`${Math.round(s.zoom * 100)} %`} less="Уменьшить" more="Увеличить" /></> : !fixed && <>
+                    <h3>Размер текста</h3><Stepper {...range('size', 1, 12, 40)} show={s.size} less="Мельче" more="Крупнее" />
                     <h3>Шрифт</h3>
                     <div class="fonts" role="group" aria-label="Шрифт">{Object.entries(FONTS).map(([k, f]) => <button key={k} aria-pressed={s.font === k} onClick={() => change({ font: k })} style={{ fontFamily: f.stack ?? 'inherit' }}>{f.name}</button>)}</div>
-                    <h3>Расстояние между строками</h3><Stepper k="line" d={0.1} min={1.1} max={2.2} show={s.line.toFixed(1).replace('.', ',')} less="Плотнее" more="Свободнее" />
-                    <h3>Поля</h3><Choice label="Поля" value={s.margins} onPick={margins => change({ margins })} options={Object.entries(MARGINS).map(([k, m]) => [k, m.name])} />
-                    <h3>Листание</h3><Choice label="Листание" value={s.flow} onPick={flow => change({ flow })} options={[['paginated', 'Страницами'], ['scrolled', 'Прокруткой']]} />
-                    <label class="switch"><input type="checkbox" checked={s.justify} onChange={e => change({ justify: e.target.checked })} />Ровнять по ширине и переносить слова</label>
+                    <h3>Расстояние между строками</h3><Stepper {...range('line', 0.1, 1.1, 2.2)} show={s.line.toFixed(1).replace('.', ',')} less="Плотнее" more="Свободнее" />
+                    <h3>Поля</h3><Segments label="Поля" value={s.margins} onPick={margins => change({ margins })} options={Object.entries(MARGINS).map(([k, m]) => [k, m.name])} />
+                    <h3>Листание</h3><Segments label="Листание" value={s.flow} onPick={flow => change({ flow })} options={[['paginated', 'Страницами'], ['scrolled', 'Прокруткой']]} />
+                    <label class="switch">Ровнять по ширине и переносить слова<input type="checkbox" role="switch" checked={s.justify} onChange={e => change({ justify: e.target.checked })} /></label>
                 </>}
             </div>
-        </Panel>
+        </>
     )
 }

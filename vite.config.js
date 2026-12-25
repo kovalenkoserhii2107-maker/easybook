@@ -12,20 +12,37 @@ const pdfAssets = {
     },
 }
 
-// foliate-js перерисовывает страницу по изменению размера, даже когда глава ещё не загрузилась, и падает на пустом документе.
+// Страница книги трогается сразу и мягко замирает, а не едет ровно.
+const softTurn = {
+    name: 'foliate-turn',
+    transform(code, id) {
+        if (!id.includes('foliate-js/paginator.js')) return
+        const from = 'const easeOutQuad = x => 1 - (1 - x) * (1 - x)'
+        if (!code.includes(from)) throw new Error('foliate-js изменился: проверьте softTurn в vite.config.js')
+        return { code: code.replace(from, 'const easeOutQuad = x => x >= 1 ? 1 : 1 - Math.exp(-8 * x) * (1 + 8 * x)'), map: null }
+    },
+}
+
+// foliate-js откликается на размер и прокрутку, даже когда глава ещё не загрузилась, и падает на пустом документе.
 const guardRender = {
     name: 'foliate-guard',
     transform(code, id) {
         if (!id.includes('foliate-js/paginator.js')) return
-        const from = 'if (!layout || !this.document) return'
-        if (!code.includes(from)) throw new Error('foliate-js изменился: проверьте guardRender в vite.config.js')
-        return { code: code.replace(from, 'if (!layout || !this.document?.documentElement) return'), map: null }
+        for (const [from, to] of [
+            ['if (!layout || !this.document) return', 'if (!layout || !this.document?.body) return'],
+            ['requestAnimationFrame(() => {\n            this.#replaceBackground(', 'requestAnimationFrame(() => {\n            if (this.#view) this.#replaceBackground('],
+            ['#afterScroll(reason) {', '#afterScroll(reason) {\n        if (!this.#view?.document?.body) return'],
+        ]) {
+            if (!code.includes(from)) throw new Error('foliate-js изменился: проверьте guardRender в vite.config.js')
+            code = code.replace(from, to)
+        }
+        return { code, map: null }
     },
 }
 
 export default defineConfig({
     root: 'web',
-    plugins: [pdfAssets, guardRender],
+    plugins: [pdfAssets, guardRender, softTurn],
     oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } },
     build: { outDir: '../dist', emptyOutDir: true, target: 'es2022', assetsInlineLimit: 0, chunkSizeWarningLimit: 1500 },
     server: { proxy: { '/api': 'http://localhost:3000' } },
